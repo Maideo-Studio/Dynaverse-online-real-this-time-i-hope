@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dynaverse</title>
+  <script type="importmap">
+    { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js" } }
+  </script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { overflow: hidden; background: #000; font-family: sans-serif; }
+    canvas { display: block; }
+
+    #inventory {
+      position: fixed;
+      bottom: 10vh;
+      right: 24vw;
+      display: flex;
+      flex-direction: row;
+      gap: 1vw;
+      z-index: 1000;
+      pointer-events: none;
+    }
+    #inventoryItem {
+      width: 80px;
+      max-width: 80px;
+      filter: drop-shadow(0 4px 8px rgba(0,0,0,0.5));
+      display: none;
+    }
+    #bottomImage {
+      position: fixed;
+      bottom: 0;
+      left: 50%;
+      transform: translateX(-50%);
+      height: 30vh;
+      z-index: 999;
+      pointer-events: none;
+    }
+
+    #chat-container {
+      position: fixed;
+      bottom: 16px;
+      left: 16px;
+      width: 320px;
+      z-index: 2000;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    #chat-messages {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 200px;
+      overflow-y: auto;
+      padding: 8px;
+      background: rgba(0,0,0,0.4);
+      border-radius: 8px;
+    }
+    .chat-msg {
+      color: #fff;
+      font-size: 13px;
+      word-break: break-word;
+      text-shadow: 1px 1px 2px #000;
+    }
+    .chat-msg .username { color: #f9a8d4; font-weight: bold; }
+    #chat-form {
+      display: flex;
+      gap: 6px;
+    }
+    #chat-input {
+      flex: 1;
+      padding: 6px 10px;
+      border-radius: 6px;
+      border: 1px solid rgba(255,255,255,0.2);
+      background: rgba(0,0,0,0.5);
+      color: #fff;
+      font-size: 13px;
+      outline: none;
+    }
+    #chat-send {
+      padding: 6px 14px;
+      border-radius: 6px;
+      border: none;
+      background: rgba(255,255,255,0.15);
+      color: #fff;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    #chat-send:hover { background: rgba(255,255,255,0.25); }
+  </style>
+</head>
+<body>
+
+  <!-- Inventory -->
+  <div id="inventory">
+    <img id="inventoryItem"
+      src="https://raw.githubusercontent.com/Maideo-Studio/textures/a9b1d4f76d7ec91a6f76835a789a55d61fe9392f/00aed48c-afec-47c5-ba3b-c3f107e4298a%20(1).png"
+      alt="Inventory Item" />
+  </div>
+
+  <!-- Bottom HUD image -->
+  <img id="bottomImage"
+    src="https://raw.githubusercontent.com/Maideo-Studio/textures/refs/heads/main/Untitled65_20250611193827.png"
+    alt="HUD" />
+
+  <!-- Chat UI -->
+  <div id="chat-container">
+    <div id="chat-messages"></div>
+    <form id="chat-form">
+      <input id="chat-input" type="text" placeholder="Press Enter to chat…" maxlength="200" autocomplete="off" />
+      <button id="chat-send" type="submit">Send</button>
+    </form>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+
+    // ─── Game Engine ────────────────────────────────────────────────────────────
+    class MultiplayerEngine {
+      constructor(container) {
+        this.container = container;
+        this.item = 0;
+        this.walkSoundPlaying = false;
+        this.keys = {};
+        this.speed = 0.15;
+        this.rotationSpeed = 0.05;
+        this.cameraAngle = 0;
+        this.cameraPitch = 0;
+        this.cameraDistance = 8;
+        this.cameraHeight = 4;
+        this.jumpSound = new Audio("https://raw.githubusercontent.com/Maideo-Studio/Dynaversesounds/main/roblox-classic-jump.mp3");
+        this.walkSound = new Audio("https://raw.githubusercontent.com/Maideo-Studio/Dynaversesounds/main/walk.mp3");
+        this.isJumping = false;
+        this.velocity_y = 0;
+        this.gravity = -0.05;
+        this.jumpStrength = 0.8;
+        this.players = {};
+        this.clientId = Math.random().toString(36).substring(2, 10);
+        this.username = `guest${Math.floor(Math.random() * 9000) + 1000}`;
+
+        this.initScene();
+        this.initCamera();
+        this.initRenderer();
+        this.initLights();
+        this.initObjects();
+        this.initControls();
+        this.addResizeListener();
+        this.initWebSocket();
+        this.animate();
+      }
+
+      initScene() {
+        this.scene = new THREE.Scene();
+        this.scene.background = new THREE.Color(0x2595f3);
+      }
+
+      initCamera() {
+        this.camera = new THREE.PerspectiveCamera(75,
+          (this.container ? this.container.clientWidth : window.innerWidth) /
+          (this.container ? this.container.clientHeight : window.innerHeight),
+          0.1, 70000000);
+      }
+
+      initRenderer() {
+        this.renderer = new THREE.WebGLRenderer({ antialias: true });
+        this.renderer.setSize(
+          this.container ? this.container.clientWidth : window.innerWidth,
+          this.container ? this.container.clientHeight : window.innerHeight);
+        this.renderer.setPixelRatio(window.devicePixelRatio);
+        if (this.container) {
+          this.container.appendChild(this.renderer.domElement);
+        } else {
+          document.body.appendChild(this.renderer.domElement);
+        }
+      }
+
+      initLights() {
+        this.scene.add(new THREE.AmbientLight(0xffffff, 1.5));
+        const dir = new THREE.DirectionalLight(0xffffff, 2);
+        dir.position.set(5, 10, 5);
+        this.scene.add(dir);
+      }
+
+      initObjects() {
+        const loader = new THREE.TextureLoader();
+
+        // Ground
+        const groundTex = loader.load("https://raw.githubusercontent.com/Maideo-Studio/Dynaverse-faces/main/roblox-stud%20(1).png");
+        groundTex.wrapS = groundTex.wrapT = THREE.RepeatWrapping;
+        groundTex.repeat.set(100, 100);
+        groundTex.magFilter = THREE.NearestFilter;
+        this.ground = new THREE.Mesh(
+          new THREE.PlaneGeometry(100, 100),
+          new THREE.MeshStandardMaterial({ map: groundTex })
+        );
+        this.ground.rotation.x = -Math.PI / 2;
+        this.ground.position.y = -1.1;
+        this.scene.add(this.ground);
+
+        const g2Tex = loader.load("https://raw.githubusercontent.com/Maideo-Studio/Dynaverse-faces/main/roblox-stud%20(1).png");
+        g2Tex.wrapS = g2Tex.wrapT = THREE.RepeatWrapping;
+        g2Tex.repeat.set(100, 10);
+        g2Tex.magFilter = THREE.NearestFilter;
+        this.ground2 = new THREE.Mesh(
+          new THREE.PlaneGeometry(100, 10),
+          new THREE.MeshStandardMaterial({ map: g2Tex, color: 0x00FF00 })
+        );
+        this.ground2.rotation.x = -Math.PI / 2;
+        this.ground2.position.y = -1.09;
+        this.ground2.position.z = 45;
+        this.scene.add(this.ground2);
+
+        const g3Tex = loader.load("https://raw.githubusercontent.com/Maideo-Studio/Dynaverse-faces/main/roblox-stud%20(1).png");
+        g3Tex.wrapS = g3Tex.wrapT = THREE.RepeatWrapping;
+        g3Tex.repeat.set(100, 100);
+        g3Tex.magFilter = THREE.NearestFilter;
+        this.ground3 = new THREE.Mesh(
+          new THREE.PlaneGeometry(100, 100),
+          new THREE.MeshStandardMaterial({ map: g3Tex, color: 0x00FF00 })
+        );
+        this.ground3.rotation.x = -Math.PI / 1;
+        this.ground3.position.y = 25;
+        this.ground3.position.z = 50;
+        this.scene.add(this.ground3);
+        this.ground3Box = new THREE.Box3();
+
+        // Static boxes
+        const tex = loader.load("https://raw.githubusercontent.com/Maideo-Studio/textures/main/6c73f79e-38f2-4f6e-aab7-d66f7f1755de.png");
+        tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+        tex.repeat.set(1, 1);
+        this.customBox = new THREE.Mesh(
+          new THREE.BoxGeometry(7, 9, 1),
+          new THREE.MeshStandardMaterial({ map: tex, color: 0xC4A484 })
+        );
+        this.customBox.position.set(-15.2, 1, -6);
+        this.scene.add(this.customBox);
+
+        const tex2 = loader.load("https://raw.githubusercontent.com/Maideo-Studio/textures/refs/heads/main/da678efa-e4a2-4312-9c8d-d73561806de0.png");
+        this.secondBox = new THREE.Mesh(
+          new THREE.BoxGeometry(10, 8, 0.0001),
+          new THREE.MeshStandardMaterial({ map: tex2 })
+        );
+        this.secondBox.position.set(5, 3, -10);
+        this.scene.add(this.secondBox);
+
+        const tex3 = loader.load("https://raw.githubusercontent.com/Maideo-Studio/textures/refs/heads/main/4c5ab58e-c8a2-483d-ba77-8d2d212b61ca.png");
+        tex3.wrapS = tex3.wrapT = THREE.RepeatWrapping;
+        tex3.magFilter = THREE.NearestFilter;
+        this.thirdBox = new THREE.Mesh(
+          new THREE.BoxGeometry(3, 3, 0.001),
+          new THREE.MeshStandardMaterial({ map: tex3 })
+        );
+        this.thirdBox.position.set(-10, 1.5, -4.9);
+        this.scene.add(this.thirdBox);
+
+        const tex4 = loader.load("https://raw.githubusercontent.com/Maideo-Studio/textures/refs/heads/main/dd7e7ed6-c3cf-4c3b-8fcb-7f94ce00f49a.png");
+        tex4.wrapS = tex4.wrapT = THREE.RepeatWrapping;
+        tex4.magFilter = THREE.NearestFilter;
+        this.fourthBox = new THREE.Mesh(
+          new THREE.BoxGeometry(16, 2, 1),
+          new THREE.MeshStandardMaterial({ map: tex4 })
+        );
+        this.fourthBox.position.set(-15, 0, -13);
+        this.scene.add(this.fourthBox);
+
+        const tex5 = loader.load("https://raw.githubusercontent.com/Maideo-Studio/textures/refs/heads/main/ylanite-clouds-5514993_1920.jpg");
+        tex5.wrapS = tex5.wrapT = THREE.RepeatWrapping;
+        tex5.repeat.set(5, 5);
+        tex5.magFilter = THREE.LinearFilter;
+        this.fifthBox = new THREE.Mesh(
+          new THREE.BoxGeometry(500000000, 2000000, 500000000),
+          new THREE.MeshStandardMaterial({ map: tex5, roughness: 1, side: THREE.DoubleSide })
+        );
+        this.fifthBox.position.set(0, 0, 0);
+        this.scene.add(this.fifthBox);
+
+        const tex8 = loader.load("https://raw.githubusercontent.com/Maideo-Studio/textures/refs/heads/main/00aed48c-afec-47c5-ba3b-c3f107e4298a%20(1).png");
+        this.eigthBox = new THREE.Mesh(
+          new THREE.BoxGeometry(1, 1, 0.001),
+          new THREE.MeshStandardMaterial({ map: tex8, roughness: 1, side: THREE.DoubleSide })
+        );
+        this.eigthBox.position.set(-18, 1.45, -13);
+        this.scene.add(this.eigthBox);
+
+        const tex50 = loader.load("https://raw.githubusercontent.com/Maideo-Studio/textures/refs/heads/main/db1426fa-5daa-4139-846b-7653a9e1792d.png");
+        this.fiftyBox = new THREE.Mesh(
+          new THREE.BoxGeometry(10, 6, 0.1),
+          new THREE.MeshStandardMaterial({ map: tex50, roughness: 1, side: THREE.DoubleSide })
+        );
+        this.fiftyBox.position.set(0, 1.9, 49.9);
+        this.scene.add(this.fiftyBox);
+
+        // Car parts (assembled into group)
+        const wheelTex = loader.load("https://raw.githubusercontent.com/Maideo-Studio/textures/refs/heads/main/image%20(8)%20(1).png");
+        const wheelMat = new THREE.MeshStandardMaterial({ map: wheelTex, roughness: 1, side: THREE.DoubleSide });
+        const wheelGeo = new THREE.CylinderGeometry(1, 1, 4);
+
+        this.ninthBox   = new THREE.Mesh(wheelGeo, wheelMat);
+        this.eleventhBox = new THREE.Mesh(wheelGeo, wheelMat);
+        this.twelvethBox = new THREE.Mesh(wheelGeo, wheelMat);
+        this.thirteenthBox = new THREE.Mesh(wheelGeo, wheelMat);
+
+        const bodyTex = loader.load("https://raw.githubusercontent.com/Maideo-Studio/textures/refs/heads/main/download%20(38)%20(1).png");
+        this.tenthBox = new THREE.Mesh(
+          new THREE.BoxGeometry(10, 1, 5),
+          new THREE.MeshStandardMaterial({ map: bodyTex, roughness: 1, side: THREE.DoubleSide })
+        );
+
+        this.car = new THREE.Group();
+        this.car.position.set(-32, 0, 10);
+
+        const wheelRot = [1.56, 0, 0];
+        this.ninthBox.position.set(-3, 0, -4.5);    this.ninthBox.rotation.set(...wheelRot);
+        this.tenthBox.position.set(0, 0, 0);
+        this.eleventhBox.position.set(3, 0, -4.5);  this.eleventhBox.rotation.set(...wheelRot);
+        this.twelvethBox.position.set(3, 0, 4.5);   this.twelvethBox.rotation.set(...wheelRot);
+        this.thirteenthBox.position.set(-3, 0, 4.5); this.thirteenthBox.rotation.set(...wheelRot);
+
+        this.car.add(this.ninthBox, this.tenthBox, this.eleventhBox, this.twelvethBox, this.thirteenthBox);
+
+        this.driving = false;
+        this.carSpeed = 0;
+        this.maxCarSpeed = 0.6;
+        this.carAcceleration = 0.02;
+        this.carFriction = 0.01;
+        this.carTurnSpeed = 0.03;
+        this.carBox = new THREE.Box3();
+        this.scene.add(this.car);
+
+        // New box / sign
+        const newTex = loader.load("https://raw.githubusercontent.com/Maideo-Studio/textures/refs/heads/main/e7bd7d50-1c14-4a5c-a9c3-1924386c3e0d.png");
+        newTex.wrapS = newTex.wrapT = THREE.RepeatWrapping;
+        newTex.magFilter = THREE.NearestFilter;
+        this.newBox = new THREE.Mesh(
+          new THREE.BoxGeometry(7, 4, 0.001),
+          new THREE.MeshStandardMaterial({ map: newTex, color: 0xFFFFFF })
+        );
+        this.newBox.position.set(-15, 5, -17);
+        this.scene.add(this.newBox);
+
+        // Player
+        this.player = new THREE.Group();
+        this.player.position.y = 0.5;
+        this.scene.add(this.player);
+
+        const geom = new THREE.BoxGeometry();
+        const faceTex = loader.load("https://raw.githubusercontent.com/Maideo-Studio/Dynaverse-faces/main/76baf281-4d65-4780-bbec-a7f7b27c9ae7.png");
+        faceTex.magFilter = THREE.NearestFilter;
+
+        this.head = new THREE.Mesh(geom, [
+          new THREE.MeshStandardMaterial({ color: 0xd524b0 }),
+          new THREE.MeshStandardMaterial({ color: 0xd524b0 }),
+          new THREE.MeshStandardMaterial({ color: 0xd524b0 }),
+          new THREE.MeshStandardMaterial({ color: 0xd524b0 }),
+          new THREE.MeshStandardMaterial({ map: faceTex, color: 0xfc55cc }),
+          new THREE.MeshStandardMaterial({ color: 0xd524b0 })
+        ]);
+        this.head.scale.set(1.5, 1, 1);
+        this.player.add(this.head);
+
+        const bodyM = new THREE.MeshStandardMaterial({ color: 0x990099 });
+        this.body = new THREE.Mesh(geom, bodyM);
+        this.body.position.set(0, -0.8, 0);
+        this.body.scale.set(0.6, 0.6, 0.5);
+        this.player.add(this.body);
+
+        const limbM = new THREE.MeshStandardMaterial({ color: 0xd524b0 });
+        this.leftArm  = new THREE.Mesh(geom, limbM); this.leftArm.position.set(-0.41,-0.8,0); this.leftArm.scale.set(0.2,0.6,0.3); this.player.add(this.leftArm);
+        this.rightArm = new THREE.Mesh(geom, limbM); this.rightArm.position.set(0.41,-0.8,0);  this.rightArm.scale.set(0.2,0.6,0.3); this.player.add(this.rightArm);
+        this.leftLeg  = new THREE.Mesh(geom, limbM); this.leftLeg.position.set(-0.2,-1.3,0);  this.leftLeg.scale.set(0.2,0.6,0.3); this.player.add(this.leftLeg);
+        this.rightLeg = new THREE.Mesh(geom, limbM); this.rightLeg.position.set(0.2,-1.3,0);  this.rightLeg.scale.set(0.2,0.6,0.3); this.player.add(this.rightLeg);
+
+        // Obstacles
+        const obsTex = loader.load("https://raw.githubusercontent.com/Maideo-Studio/textures/main/image%20(5).png");
+        obsTex.magFilter = THREE.NearestFilter;
+        obsTex.wrapS = obsTex.wrapT = THREE.RepeatWrapping;
+        obsTex.repeat.set(0.3, 0.3);
+        const obsGeo = new THREE.BoxGeometry(1, 2, 2);
+        const obsMat = new THREE.MeshStandardMaterial({ map: obsTex });
+
+        const obstaclePositions = [
+          [-6,0,-10],[-6,0,-12],[-6,0,-14],[-6,0,-16],[-6,0,-18],[-7,0,-18],[-8,0,-18],[-8,2,-18],[-8,4,-18],[-8,6,-18],[-8,8,-18],[-7,8,-18],[-6,8,-18],[-6,7,-18],[-7,6,-18],[-7,5,-18],[-7,4,-18],[-7,2,-18],[-7,0,-18],[-6,0,-18],[-6,2,-18],[-6,4,-18],[-6,6,-18],[-6,0,-8],[-6,0,-6],[-6,2,-10],[-6,4,-10],[-6,6,-10],[-6,8,-10],[-6,2,-12],[-6,4,-12],[-6,6,-12],[-6,8,-12],[-6,8,-14],[-6,6,-14],[-6,4,-14],[-6,2,-14],[-6,2,-16],[-6,4,-16],[-6,6,-16],[-6,8,-16],[-6,8,-8],[-6,6,-8],[-6,4,-8],[-6,2,-8],[-6,8,-6],[-6,6,-6],[-6,4,-6],[-6,2,-6],[-7,2,-6],[-7,0,-6],[-7,4,-6],[-7,6,-6],[-7,8,-6],[-8,8,-6],[-8,6,-6],[-8,4,-6],[-8,2,-6],[-8,0,-6],[-9,8,-6],[-9,6,-6],[-9,4,-6],[-9,2,-6],[-9,0,-6],[-10,8,-6],[-10,6,-6],[-10,4,-6],[-10,2,-6],[-10,0,-6],[-11,8,-6],[-11,6,-6],[-11,4,-6],[-11,2,-6],[-11,0,-6],[-12,8,-6],[-12,6,-6],[-12,4,-6],[-12,2,-6],[-12,0,-6],[-13,4,-6],[-14,5,-6],[-15,5,-6],[-17,4,-6],[-17,2,-6],[-17,4,-6],[-17,0,-6],[-17,6,-6],[-17,8,-6],[-16,8,-6],[-16,6,-6],[-16,6,-6],[-16,5,-6],[-16,4,-6],[-15,6,-6],[-15,8,-6],[-14,8,-6],[-14,6,-6],[-13,6,-6],[-13,8,-6],[-18,8,-6],[-18,6,-6],[-18,4,-6],[-18,2,-6],[-18,0,-6],[-19,8,-6],[-19,6,-6],[-19,4,-6],[-19,2,-6],[-19,0,-6],[-20,0,-6],[-20,2,-6],[-20,4,-6],[-20,6,-6],[-20,8,-6],[-21,0,-6],[-21,2,-6],[-21,4,-6],[-21,6,-6],[-21,8,-6],[-22,0,-6],[-22,2,-6],[-22,4,-6],[-22,6,-6],[-22,8,-6],[-23,0,-6],[-23,2,-6],[-23,4,-6],[-23,6,-6],[-23,8,-6],[-23,0,-7],[-23,2,-7],[-23,4,-7],[-23,6,-7],[-23,8,-7],[-23,0,-8],[-23,2,-8],[-23,4,-8],[-23,6,-8],[-23,8,-8],[-23,0,-9],[-23,2,-9],[-23,4,-9],[-23,6,-9],[-23,8,-9],[-23,0,-10],[-23,2,-10],[-23,4,-10],[-23,6,-10],[-23,8,-10],[-23,0,-11],[-23,2,-11],[-23,4,-11],[-23,6,-11],[-23,8,-11],[-23,0,-12],[-23,2,-12],[-23,4,-12],[-23,6,-12],[-23,8,-12],[-23,0,-13],[-23,2,-13],[-23,4,-13],[-23,6,-13],[-23,8,-13],[-23,0,-14],[-23,2,-14],[-23,4,-14],[-23,6,-14],[-23,8,-14],[-23,0,-15],[-23,2,-15],[-23,4,-15],[-23,6,-15],[-23,8,-15],[-23,0,-16],[-23,2,-16],[-23,4,-16],[-23,6,-16],[-23,8,-16],[-23,0,-17],[-23,2,-17],[-23,4,-17],[-23,6,-17],[-23,8,-17],[-23,0,-18],[-23,2,-18],[-23,4,-18],[-23,6,-18],[-23,8,-18],[-22,0,-18],[-22,2,-18],[-22,4,-18],[-22,6,-18],[-22,8,-18],[-21,0,-18],[-21,2,-18],[-21,4,-18],[-21,6,-18],[-21,8,-18],[-20,0,-18],[-20,2,-18],[-20,4,-18],[-20,6,-18],[-20,8,-18],[-19,0,-18],[-19,2,-18],[-19,4,-18],[-19,6,-18],[-19,8,-18],[-18,0,-18],[-18,2,-18],[-18,4,-18],[-18,6,-18],[-18,8,-18],[-17,0,-18],[-17,2,-18],[-17,4,-18],[-17,6,-18],[-17,8,-18],[-16,0,-18],[-16,2,-18],[-16,4,-18],[-16,6,-18],[-16,8,-18],[-15,0,-18],[-15,2,-18],[-15,4,-18],[-15,6,-18],[-15,8,-18],[-14,0,-18],[-14,2,-18],[-14,4,-18],[-14,6,-18],[-14,8,-18],[-13,0,-18],[-13,2,-18],[-13,4,-18],[-13,6,-18],[-13,8,-18],[-12,0,-18],[-12,2,-18],[-12,4,-18],[-12,6,-18],[-12,8,-18],[-11,0,-18],[-11,2,-18],[-11,4,-18],[-11,6,-18],[-11,8,-18],[-10,0,-18],[-10,2,-18],[-10,4,-18],[-10,6,-18],[-10,8,-18],[-9,0,-18],[-9,2,-18],[-9,4,-18],[-9,6,-18],[-9,8,-18],[-8,0,-18],[-9,2,-18],[-9,4,-18],[-9,6,-18],[-9,8,-18]
+        ];
+
+        this.obstacles = [];
+        for (const pos of obstaclePositions) {
+          const obs = new THREE.Mesh(obsGeo, obsMat);
+          obs.position.set(pos[0], pos[1], pos[2]);
+          this.scene.add(obs);
+          this.obstacles.push(obs);
+        }
+
+        const obs2Tex = loader.load("https://raw.githubusercontent.com/Maideo-Studio/textures/refs/heads/main/image%20(6).png");
+        obs2Tex.magFilter = THREE.NearestFilter;
+        obs2Tex.wrapS = obs2Tex.wrapT = THREE.RepeatWrapping;
+        const obs2Mat = new THREE.MeshStandardMaterial({ map: obs2Tex });
+        const obs2Geo = new THREE.BoxGeometry(18, 1, 14);
+        [[-14.5, 9.5, -12]].forEach(pos => {
+          const obs = new THREE.Mesh(obs2Geo, obs2Mat);
+          obs.position.set(pos[0], pos[1], pos[2]);
+          this.scene.add(obs);
+        });
+
+        this.playerBox = new THREE.Box3();
+        this.obstacleBoxes = this.obstacles.map(() => new THREE.Box3());
+      }
+
+      updatePlayerHitbox() {
+        const pos = this.player.position;
+        this.playerBox.min.set(pos.x - 0.75, pos.y - 1.3, pos.z - 0.25);
+        this.playerBox.max.set(pos.x + 0.75, pos.y + 1.0, pos.z + 0.25);
+      }
+
+      initControls() {
+        window.addEventListener("keydown", (e) => {
+          if (document.activeElement === document.getElementById('chat-input')) return;
+          this.keys[e.key.toLowerCase()] = true;
+        });
+        window.addEventListener("keyup", (e) => {
+          this.keys[e.key.toLowerCase()] = false;
+        });
+        window.addEventListener("mousemove", (e) => {
+          const s = 0.003;
+          this.cameraAngle -= e.movementX * s;
+          this.cameraPitch -= e.movementY * s;
+          this.cameraPitch = Math.max(-Math.PI / 2 + 0.1, Math.min(Math.PI / 2 - 0.1, this.cameraPitch));
+        });
+        window.addEventListener("click", () => { document.body.requestPointerLock(); });
+      }
+
+      initWebSocket() {
+        const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+        this.ws = new WebSocket(protocol + "//" + window.location.host + "/ws");
+        this.ws.onopen = () => {
+          this.ws.send(JSON.stringify({ type: 'join', id: this.clientId, username: this.username }));
+        };
+        this.ws.onmessage = (event) => {
+          const msg = JSON.parse(event.data);
+          if (msg.type === 'update') {
+            const data = msg.data;
+            if (data.id === this.clientId) return;
+            if (!this.players[data.id]) this.players[data.id] = this.createRemotePlayer();
+            this.players[data.id].position.set(data.x, data.y, data.z);
+            this.players[data.id].rotation.y = data.rotationY;
+            if (data.isDriving && data.carX !== undefined && data.carZ !== undefined) {
+              this.car.position.x = data.carX;
+              this.car.position.z = data.carZ;
+              this.car.rotation.y = data.carRotationY || 0;
+            }
+          } else if (msg.type === 'leave') {
+            if (this.players[msg.id]) {
+              this.scene.remove(this.players[msg.id]);
+              delete this.players[msg.id];
+            }
+          } else if (msg.type === 'chat') {
+            window.dispatchEvent(new CustomEvent('game-chat', {
+              detail: { username: msg.username, message: msg.message }
+            }));
+          }
+        };
+      }
+
+      createRemotePlayer() {
+        const loader = new THREE.TextureLoader();
+        const geom = new THREE.BoxGeometry();
+        const faceTex = loader.load("https://raw.githubusercontent.com/Maideo-Studio/Dynaverse-faces/main/76baf281-4d65-4780-bbec-a7f7b27c9ae7.png");
+        faceTex.magFilter = THREE.NearestFilter;
+
+        const group = new THREE.Group();
+        const head = new THREE.Mesh(geom, [
+          new THREE.MeshStandardMaterial({ color: 0xd524b0 }),
+          new THREE.MeshStandardMaterial({ color: 0xd524b0 }),
+          new THREE.MeshStandardMaterial({ color: 0xd524b0 }),
+          new THREE.MeshStandardMaterial({ color: 0xd524b0 }),
+          new THREE.MeshStandardMaterial({ map: faceTex, color: 0xfc55cc }),
+          new THREE.MeshStandardMaterial({ color: 0xd524b0 })
+        ]);
+        head.scale.set(1.5, 1, 1);
+        group.add(head);
+
+        const bodyM = new THREE.MeshStandardMaterial({ color: 0x990099 });
+        const limbM = new THREE.MeshStandardMaterial({ color: 0xd524b0 });
+
+        const body = new THREE.Mesh(geom, bodyM); body.position.set(0,-0.8,0); body.scale.set(0.6,0.6,0.5); group.add(body);
+        const la = new THREE.Mesh(geom, limbM); la.position.set(-0.41,-0.8,0); la.scale.set(0.2,0.6,0.3); group.add(la);
+        const ra = new THREE.Mesh(geom, limbM); ra.position.set(0.41,-0.8,0); ra.scale.set(0.2,0.6,0.3); group.add(ra);
+        const ll = new THREE.Mesh(geom, limbM); ll.position.set(-0.2,-1.3,0); ll.scale.set(0.2,0.6,0.3); group.add(ll);
+        const rl = new THREE.Mesh(geom, limbM); rl.position.set(0.2,-1.3,0); rl.scale.set(0.2,0.6,0.3); group.add(rl);
+
+        this.scene.add(group);
+        return group;
+      }
+
+      updateMovement() {
+        this.updatePlayerHitbox();
+
+        const obs8box = new THREE.Box3().setFromObject(this.eigthBox);
+        if (this.playerBox.intersectsBox(obs8box) && this.keys["p"]) {
+          this.item = 1;
+        }
+
+        const inventoryImg = document.getElementById("inventoryItem");
+        if (inventoryImg) inventoryImg.style.display = this.item === 1 ? "block" : "none";
+
+        if (this.item === 1 && this.keys["1"]) {
+          this.player.position.y += 4;
+          this.player.position.x += 2;
+          this.player.position.z += 7;
+          this.player.rotation.x += 20;
+          this.player.rotation.y += 20;
+        }
+
+        // F = enter/exit car
+        if (this.keys["f"]) {
+          this.driving = !this.driving;
+          this.keys["f"] = false;
+          this.cameraAngle = 0;
+          this.cameraPitch = 0;
+          this.cameraDistance = 8;
+          this.cameraHeight = 4;
+        }
+
+        if (this.driving) {
+          this.cameraDistance = 0.1;
+          this.cameraHeight = 2;
+
+          if (this.keys["w"]) this.carSpeed += this.carAcceleration;
+          if (this.keys["s"]) this.carSpeed -= this.carAcceleration;
+          this.carSpeed = Math.max(-this.maxCarSpeed, Math.min(this.maxCarSpeed, this.carSpeed));
+          if (!this.keys["w"] && !this.keys["s"]) {
+            if (this.carSpeed > 0) this.carSpeed -= this.carFriction;
+            if (this.carSpeed < 0) this.carSpeed += this.carFriction;
+          }
+
+          if (this.keys["a"]) this.car.rotation.y += 0.01;
+          if (this.keys["d"]) this.car.rotation.y -= 0.01;
+
+          const forward = new THREE.Vector3(-1, 0, 0);
+          forward.applyQuaternion(this.car.quaternion);
+          this.car.position.add(forward.multiplyScalar(this.carSpeed));
+
+          this.player.position.copy(this.car.position);
+          this.player.position.y += 2;
+
+          const camX = this.player.position.x + this.cameraDistance * Math.sin(this.cameraAngle) * Math.cos(this.cameraPitch);
+          const camY = this.player.position.y + this.cameraHeight + this.cameraDistance * Math.sin(this.cameraPitch);
+          const camZ = this.player.position.z + this.cameraDistance * Math.cos(this.cameraAngle) * Math.cos(this.cameraPitch);
+          this.camera.position.set(camX + 40, camY + 20, camZ + 20);
+          this.camera.lookAt(this.player.position);
+
+          if (this.ws && this.ws.readyState === 1) {
+            this.ws.send(JSON.stringify({
+              type: 'update',
+              data: {
+                id: this.clientId,
+                x: this.player.position.x, y: this.player.position.y, z: this.player.position.z,
+                rotationY: this.player.rotation.y,
+                carX: this.car.position.x, carZ: this.car.position.z,
+                carRotationY: this.car.rotation.y, isDriving: true
+              }
+            }));
+          }
+          return;
+        }
+
+        const forward = new THREE.Vector3();
+        this.camera.getWorldDirection(forward);
+        forward.y = 0; forward.normalize();
+
+        const right = new THREE.Vector3();
+        right.crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
+
+        let moved = false;
+        const oldPos = this.player.position.clone();
+
+        if (this.keys["w"]) { this.player.position.add(forward.clone().multiplyScalar(this.speed)); moved = true; }
+        if (this.keys["s"]) { this.player.position.add(forward.clone().multiplyScalar(-this.speed)); moved = true; }
+        if (this.keys["a"]) { this.player.position.add(right.clone().multiplyScalar(-this.speed)); moved = true; }
+        if (this.keys["d"]) { this.player.position.add(right.clone().multiplyScalar(this.speed)); moved = true; }
+
+        if (moved) this.walkSound.play().catch(() => {});
+
+        this.updatePlayerHitbox();
+        this.obstacles.forEach((obs, i) => this.obstacleBoxes[i].setFromObject(obs));
+        if (this.obstacleBoxes.some(b => this.playerBox.intersectsBox(b))) {
+          this.player.position.copy(oldPos);
+        }
+
+        if (this.keys[" "] && !this.isJumping) {
+          this.velocity_y = this.jumpStrength;
+          this.isJumping = true;
+          this.jumpSound.currentTime = 0;
+          this.jumpSound.play().catch(() => {});
+        }
+
+        this.player.position.y += this.velocity_y;
+        this.velocity_y += this.gravity;
+
+        this.updatePlayerHitbox();
+        this.obstacles.forEach((obs, i) => this.obstacleBoxes[i].setFromObject(obs));
+        for (let i = 0; i < this.obstacles.length; i++) {
+          if (this.playerBox.intersectsBox(this.obstacleBoxes[i]) && this.velocity_y <= 0) {
+            this.player.position.y = this.obstacles[i].position.y + 1 + 1.35;
+            this.velocity_y = 0;
+            this.isJumping = false;
+          }
+        }
+
+        this.ground3Box.setFromObject(this.ground3);
+        if (this.playerBox.intersectsBox(this.ground3Box)) {
+          if (this.velocity_y <= 0 && this.player.position.y > this.ground3.position.y) {
+            this.player.position.y = this.ground3Box.max.y + 1.35;
+            this.velocity_y = 0; this.isJumping = false;
+          } else {
+            this.player.position.copy(oldPos);
+          }
+        }
+
+        const half = 50;
+        if (this.player.position.x > -half && this.player.position.x < half &&
+            this.player.position.z > -half && this.player.position.z < half &&
+            this.player.position.y < 0.5) {
+          this.player.position.y = 0.5;
+          this.isJumping = false; this.velocity_y = 0;
+        }
+
+        if (moved) {
+          const vel = new THREE.Vector3();
+          if (this.keys["w"]) vel.add(forward);
+          if (this.keys["s"]) vel.add(forward.clone().negate());
+          if (this.keys["a"]) vel.add(right.clone().negate());
+          if (this.keys["d"]) vel.add(right);
+          if (vel.lengthSq() > 0) {
+            vel.normalize();
+            this.player.lookAt(this.player.position.clone().add(vel));
+          }
+        }
+
+        if (this.keys["e"]) this.cameraAngle -= this.rotationSpeed;
+        if (this.keys["q"]) this.cameraAngle += this.rotationSpeed;
+
+        const camX = this.player.position.x + this.cameraDistance * Math.sin(this.cameraAngle) * Math.cos(this.cameraPitch);
+        const camY = this.player.position.y + this.cameraHeight + this.cameraDistance * Math.sin(this.cameraPitch);
+        const camZ = this.player.position.z + this.cameraDistance * Math.cos(this.cameraAngle) * Math.cos(this.cameraPitch);
+        this.camera.position.set(camX, camY, camZ);
+        this.camera.lookAt(this.player.position);
+
+        if (this.ws && this.ws.readyState === 1) {
+          this.ws.send(JSON.stringify({
+            type: 'update',
+            data: {
+              id: this.clientId,
+              x: this.player.position.x, y: this.player.position.y, z: this.player.position.z,
+              rotationY: this.player.rotation.y
+            }
+          }));
+        }
+
+        if (moved && !this.walkSoundPlaying) {
+          this.walkSound.loop = true;
+          this.walkSound.play().catch(() => {});
+          this.walkSoundPlaying = true;
+        } else if (!moved && this.walkSoundPlaying) {
+          this.walkSound.pause();
+          this.walkSound.currentTime = 0;
+          this.walkSoundPlaying = false;
+        }
+
+        if (this.player.position.y < -500) {
+          this.player.position.set(0, 5, 0);
+          this.velocity_y = 0; this.isJumping = false; this.item = 0;
+          const inv = document.getElementById("inventoryItem");
+          if (inv) inv.style.display = "none";
+        }
+      }
+
+      sendChatMessage(message) {
+        if (this.ws && this.ws.readyState === 1) {
+          this.ws.send(JSON.stringify({ type: 'chat', message }));
+        }
+      }
+
+      animate() {
+        requestAnimationFrame(() => this.animate());
+        this.updateMovement();
+        this.renderer.render(this.scene, this.camera);
+      }
+
+      addResizeListener() {
+        window.addEventListener('resize', () => {
+          const w = this.container ? this.container.clientWidth : window.innerWidth;
+          const h = this.container ? this.container.clientHeight : window.innerHeight;
+          this.camera.aspect = w / h;
+          this.camera.updateProjectionMatrix();
+          this.renderer.setSize(w, h);
+        });
+      }
+    }
+
+    // ─── Boot ────────────────────────────────────────────────────────────────────
+    const engine = new MultiplayerEngine();
+
+    // ─── Chat UI ─────────────────────────────────────────────────────────────────
+    const messagesEl = document.getElementById('chat-messages');
+    const chatInput  = document.getElementById('chat-input');
+    const chatForm   = document.getElementById('chat-form');
+
+    function addMessage(username, message) {
+      const div = document.createElement('div');
+      div.className = 'chat-msg';
+      div.innerHTML = `<span class="username">${username}:</span> ${message}`;
+      messagesEl.appendChild(div);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+      while (messagesEl.children.length > 50) messagesEl.removeChild(messagesEl.firstChild);
+    }
+
+    window.addEventListener('game-chat', (e) => {
+      addMessage(e.detail.username, e.detail.message);
+    });
+
+    chatForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const msg = chatInput.value.trim();
+      if (!msg) return;
+      engine.sendChatMessage(msg);
+      addMessage(engine.username, msg);
+      chatInput.value = '';
+    });
+
+    // Prevent game keys while typing in chat
+    chatInput.addEventListener('keydown', (e) => e.stopPropagation());
+    chatInput.addEventListener('keyup',   (e) => e.stopPropagation());
+  </script>
+</body>
+</html>
